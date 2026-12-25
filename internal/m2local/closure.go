@@ -41,6 +41,7 @@ func (r *Resolver) resolveClosure(roots []Coordinate) ([]string, []AndroidLibrar
 	// the umbrella and the platform variant (kotlinx-coroutines-core-jvm)
 	// as separate module keys, and we want both to pin to the same
 	// catalog-declared version.
+	var families familyPins
 	if r != nil && r.Catalog != nil {
 		pin := func(group, module, version string) {
 			if group == "" || module == "" || version == "" {
@@ -57,6 +58,10 @@ func (r *Resolver) resolveClosure(roots []Coordinate) ([]string, []AndroidLibrar
 			pin(lib.Group, lib.Name+"-jvm", lib.Version)
 			pin(lib.Group, lib.Name+"-android", lib.Version)
 		}
+		// Confirmed lockstep families (e.g. kotlinx-coroutines-*) extend
+		// the catalog pin to undeclared sibling modules a transitive might
+		// drag in at a higher, metadata-incompatible version.
+		families = buildFamilyPins(r.Catalog)
 	}
 	type artifactEntry struct {
 		coord          Coordinate
@@ -82,8 +87,15 @@ func (r *Resolver) resolveClosure(roots []Coordinate) ([]string, []AndroidLibrar
 	// so the pinned version is what actually gets resolved.
 	updateSelected := func(coord Coordinate) Coordinate {
 		moduleKey := coord.Group + ":" + coord.Module
-		if pinned, hasPin := rootPinned[moduleKey]; hasPin && coord.Version != pinned {
-			recordConflict(moduleKey, pinned, coord.Version, "root_pin")
+		pinned, hasPin := rootPinned[moduleKey]
+		reason := "root_pin"
+		if !hasPin {
+			if fv, ok := families.versionFor(coord.Group, coord.Module); ok {
+				pinned, hasPin, reason = fv, true, "family_pin"
+			}
+		}
+		if hasPin && coord.Version != pinned {
+			recordConflict(moduleKey, pinned, coord.Version, reason)
 			coord.Version = pinned
 		}
 		current, ok := selectedByModule[moduleKey]
